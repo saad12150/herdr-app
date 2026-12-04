@@ -190,6 +190,11 @@ fn semantic_name(scope: Scope, markdown: bool) -> Option<&'static str> {
         "operator"
     } else if scope.starts_with("keyword") || scope.starts_with("storage") {
         "keyword"
+    } else if scope.starts_with("entity.name.tag") || scope.starts_with("support.class.component") {
+        // HTML, XML and JSX tags, including JSX components such as `<Card>`.
+        "tag"
+    } else if scope.starts_with("entity.other.attribute-name") {
+        "attribute"
     } else if scope.starts_with("entity.name.function") || scope.starts_with("support.function") {
         "function"
     } else if scope.starts_with("entity.name.type")
@@ -245,11 +250,12 @@ fn markup_name(scope: &str) -> Option<&'static str> {
         .map(|(_, name)| *name)
 }
 
-/// HERDR: a Markdown name a mod gave no color takes the color of a code name,
-/// so a mod that themes `keyword`, `string` and `comment` themes Markdown too.
+/// HERDR: a Markdown or tag name a mod gave no color takes the color of a code
+/// name, so a mod that themes `keyword`, `string` and `comment` themes Markdown
+/// and tags too. An attribute it gave no color stays plain.
 fn markup_fallback(root: &str) -> Option<&'static str> {
     Some(match root {
-        "heading" | "strong" | "list" => "keyword",
+        "heading" | "strong" | "list" | "tag" => "keyword",
         "code" => "string",
         "quote" => "comment",
         "link" => "function",
@@ -418,8 +424,14 @@ mod tests {
         for language in ["ts", "tsx", "jsx", "js", "mts", "cts", "mjs", "cjs"] {
             assert!(find_syntax(language).is_some(), "{language}");
         }
-        assert_ne!(find_syntax("ts").unwrap().name, find_syntax("js").unwrap().name);
-        assert_ne!(find_syntax("tsx").unwrap().name, find_syntax("ts").unwrap().name);
+        assert_ne!(
+            find_syntax("ts").unwrap().name,
+            find_syntax("js").unwrap().name
+        );
+        assert_ne!(
+            find_syntax("tsx").unwrap().name,
+            find_syntax("ts").unwrap().name
+        );
     }
 
     #[test]
@@ -438,7 +450,10 @@ mod tests {
         for language in ["jsx", "tsx"] {
             assert_parses(language, text);
             let names = highlight_names(language, text);
-            assert!(names.contains(&("const", "keyword")), "{language}: {names:?}");
+            assert!(
+                names.contains(&("const", "keyword")),
+                "{language}: {names:?}"
+            );
             assert!(names.contains(&("1", "number")), "{language}: {names:?}");
             assert!(
                 !names
@@ -453,6 +468,36 @@ mod tests {
                 "{language}: {names:?}"
             );
         }
+    }
+
+    #[test]
+    fn tags_and_attributes_have_their_own_names() {
+        let names = highlight_names(
+            "jsx",
+            "const a = <Card title=\"x\"><h3 id={a}>b</h3></Card>;\n",
+        );
+        for expected in [
+            ("Card", "tag"),
+            ("h3", "tag"),
+            ("title", "attribute"),
+            ("id", "attribute"),
+        ] {
+            assert!(names.contains(&expected), "{expected:?} not in {names:?}");
+        }
+        let names = highlight_names("html", "<p class=\"x\">y</p>\n");
+        assert!(names.contains(&("p", "tag")), "{names:?}");
+        assert!(names.contains(&("class", "attribute")), "{names:?}");
+
+        let keyword = gpui::rgb(0x112233).into();
+        let tag = gpui::rgb(0x445566).into();
+        let styles = SyntaxStyles(HashMap::from([("keyword".into(), keyword)]));
+        assert_eq!(styles.style("tag").unwrap().color, Some(keyword));
+        assert!(styles.style("attribute").is_none());
+        let styles = SyntaxStyles(HashMap::from([
+            ("keyword".into(), keyword),
+            ("tag".into(), tag),
+        ]));
+        assert_eq!(styles.style("tag").unwrap().color, Some(tag));
     }
 
     #[test]
