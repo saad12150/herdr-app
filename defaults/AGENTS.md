@@ -1380,7 +1380,8 @@ keyword: theme().ansi5, ... } })` + `Editor.new(state)` is a code view (readonly
 or editor with syntax highlighting, line numbers and folding. `language` is a
 file extension or grammar name, such as `"ts"`, `"tsx"`, `"jsx"`, `"toml"` or
 `"rs"`. For Markdown source, set `language: "markdown"` or `"md"`. The `syntax` keys are `heading`,
-`strong`, `emphasis`, `code`, `quote`, `list`, and `link` (the URL). Use
+`strong`, `emphasis`, `code`, `quote`, `list`, and `link` (the URL). HTML,
+XML and JSX also take `tag` (unset: the `keyword` color) and `attribute`. Use
 `theme()` colors for light and dark layouts. Built-in syntax colors use a
 dark-editor palette. Call
 `state.set_soft_wrap(wrap)` from a view callback to switch between wrapping
