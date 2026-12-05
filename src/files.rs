@@ -73,7 +73,9 @@ fn changes(base: &Path, event: notify::Result<notify::Event>) -> (Changed, bool)
 }
 
 /// Starts watching `home`; None if the OS watcher can't start (the app then
-/// polls as before).
+/// polls as before). Files and folders in `home` that are symlinks to another
+/// place (a dotfiles repo) are watched at their target too: the OS names a
+/// change by the target's path, so those changes are renamed to the link's.
 pub fn watch(home: &Path, #[cfg(test)] executor: gpui::BackgroundExecutor) -> Option<FileEvents> {
     static WATCHER: OnceLock<std::sync::Mutex<notify::RecommendedWatcher>> = OnceLock::new();
     let (tx, rx) = async_channel::unbounded();
@@ -83,11 +85,27 @@ pub fn watch(home: &Path, #[cfg(test)] executor: gpui::BackgroundExecutor) -> Op
     let base = root.clone();
     let revisions = Arc::new(Mutex::new(Revisions::default()));
     let event_revisions = revisions.clone();
+    let links = Arc::new(Mutex::new(Links::scan(&root)));
+    let event_links = links.clone();
+    let (relink, relinks) = std::sync::mpsc::channel::<()>();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        let event = event.map(|mut event| {
+            let links = event_links.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for path in event.paths.iter_mut().filter(|path| !path.starts_with(&base)) {
+                if let Some(named) = links.name(&base, path) {
+                    *path = named;
+                }
+            }
+            event
+        });
         let mut revisions = event_revisions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (changed, rescan) = changes(&base, event);
         revisions.changed(&changed, rescan);
         drop(revisions);
+        // A link may have been added, removed or pointed elsewhere.
+        if rescan || changed.iter().any(|path| may_be_link(path)) {
+            let _ = relink.send(());
+        }
         if !changed.is_empty() {
             #[cfg(not(test))]
             let _ = tx.send_blocking(changed);
@@ -98,8 +116,108 @@ pub fn watch(home: &Path, #[cfg(test)] executor: gpui::BackgroundExecutor) -> Op
     .map_err(|e| tracing::warn!("file watching unavailable ({e}); polling instead"))
     .ok()?;
     watcher.watch(&root, RecursiveMode::Recursive).map_err(|e| tracing::warn!("cannot watch {} ({e}); polling instead", root.display())).ok()?;
+    let mut targets = HashSet::new();
+    let watched = links.lock().unwrap_or_else(std::sync::PoisonError::into_inner).watches();
+    for (path, mode) in watched {
+        match watcher.watch(&path, mode) {
+            Ok(()) => { targets.insert(path); }
+            Err(e) => tracing::warn!("cannot watch {} ({e}); its changes show on the next poll", path.display()),
+        }
+    }
     WATCHER.set(std::sync::Mutex::new(watcher)).ok()?;
+    // Off the OS watcher's thread: watching more from its own callback can deadlock.
+    let link_root = root.clone();
+    let _ = std::thread::Builder::new().name("herdr-links".into()).spawn(move || {
+        while relinks.recv().is_ok() {
+            while relinks.try_recv().is_ok() {}
+            let next = Links::scan(&link_root);
+            if next == *links.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+                continue;
+            }
+            for (path, mode) in next.watches() {
+                if targets.contains(&path) {
+                    continue;
+                }
+                let Some(watcher) = WATCHER.get() else { break };
+                match watcher.lock().unwrap_or_else(std::sync::PoisonError::into_inner).watch(&path, mode) {
+                    Ok(()) => { targets.insert(path); }
+                    Err(e) => tracing::warn!("cannot watch {} ({e}); its changes show on the next poll", path.display()),
+                }
+            }
+            *links.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = next;
+        }
+    });
     Some(FileEvents { changes: rx, root, revisions })
+}
+
+/// The places in the home folder that may be links: the config files, the
+/// themes, layouts and mods folders, and each entry in those folders.
+const LINKED_FILES: [&str; 3] = ["settings.json", "keys.json", "programs.json"];
+const LINKED_FOLDERS: [&str; 3] = ["themes", "layouts", "mods"];
+
+fn may_be_link(rel: &Path) -> bool {
+    let parts: Vec<_> = rel.components().map(|c| c.as_os_str()).collect();
+    match parts.as_slice() {
+        [one] => LINKED_FILES.iter().chain(&LINKED_FOLDERS).any(|name| one == name),
+        [folder, _] => LINKED_FOLDERS.iter().any(|name| folder == name),
+        _ => false,
+    }
+}
+
+/// Symlinks in the home folder whose target is outside it: (target, the
+/// link's path relative to the home folder), deepest target first.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Links(Vec<(PathBuf, PathBuf)>);
+
+impl Links {
+    fn scan(root: &Path) -> Links {
+        let mut candidates: Vec<PathBuf> = LINKED_FILES.iter().chain(&LINKED_FOLDERS).map(PathBuf::from).collect();
+        for folder in LINKED_FOLDERS {
+            if let Ok(entries) = std::fs::read_dir(root.join(folder)) {
+                candidates.extend(entries.flatten().map(|entry| Path::new(folder).join(entry.file_name())));
+            }
+        }
+        let mut links: Vec<(PathBuf, PathBuf)> = candidates
+            .into_iter()
+            .filter_map(|rel| {
+                let path = root.join(&rel);
+                if !path.symlink_metadata().ok()?.file_type().is_symlink() {
+                    return None;
+                }
+                let target = path.canonicalize().ok()?;
+                (!target.starts_with(root)).then_some((target, rel))
+            })
+            .collect();
+        links.sort_by(|a, b| b.0.components().count().cmp(&a.0.components().count()).then_with(|| a.cmp(b)));
+        Links(links)
+    }
+
+    /// What the OS watcher needs: a linked folder whole, a linked file by its
+    /// folder (an editor's save may replace the file, so its folder sees it).
+    fn watches(&self) -> Vec<(PathBuf, RecursiveMode)> {
+        let mut out: Vec<(PathBuf, RecursiveMode)> = Vec::new();
+        for (target, _) in &self.0 {
+            let (path, mode) = if target.is_dir() {
+                (target.clone(), RecursiveMode::Recursive)
+            } else {
+                let Some(parent) = target.parent() else { continue };
+                (parent.to_path_buf(), RecursiveMode::NonRecursive)
+            };
+            match out.iter_mut().find(|(p, _)| *p == path) {
+                Some(seen) => if mode == RecursiveMode::Recursive { seen.1 = mode },
+                None => out.push((path, mode)),
+            }
+        }
+        out
+    }
+
+    /// `path` (in a link's target) as the home folder names it.
+    fn name(&self, root: &Path, path: &Path) -> Option<PathBuf> {
+        self.0.iter().find_map(|(target, rel)| {
+            let rest = path.strip_prefix(target).ok()?;
+            Some(if rest.as_os_str().is_empty() { root.join(rel) } else { root.join(rel).join(rest) })
+        })
+    }
 }
 
 // Native callbacks cannot wake GPUI's deterministic test scheduler directly.
@@ -645,6 +763,37 @@ mod tests {
         cx.executor().advance_clock(std::time::Duration::from_millis(10));
         cx.run_until_parked();
         assert_eq!(*result.lock().unwrap(), Some(paths));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn changes_behind_a_link_are_named_by_the_link() {
+        let base = std::env::temp_dir().join(format!("herdr-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (home, dots) = (base.join("home"), base.join("dots"));
+        for dir in [home.join("themes"), home.join("mods"), dots.join("mods/probe")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(dots.join("settings.json"), "{}").unwrap();
+        std::fs::write(dots.join("dark.json"), "{}").unwrap();
+        std::fs::write(home.join("keys.json"), "{}").unwrap();
+        std::os::unix::fs::symlink(dots.join("settings.json"), home.join("settings.json")).unwrap();
+        std::os::unix::fs::symlink(dots.join("dark.json"), home.join("themes/dark.json")).unwrap();
+        std::os::unix::fs::symlink(dots.join("mods/probe"), home.join("mods/probe")).unwrap();
+        let (home, dots) = (home.canonicalize().unwrap(), dots.canonicalize().unwrap());
+        let links = Links::scan(&home);
+        assert_eq!(links.0.len(), 3, "keys.json is a plain file: {links:?}");
+        assert_eq!(links.name(&home, &dots.join("settings.json")), Some(home.join("settings.json")));
+        assert_eq!(links.name(&home, &dots.join("dark.json")), Some(home.join("themes/dark.json")));
+        assert_eq!(links.name(&home, &dots.join("mods/probe/main.js")), Some(home.join("mods/probe/main.js")));
+        assert_eq!(links.name(&home, &dots.join("README.md")), None);
+        let watches = links.watches();
+        assert!(watches.contains(&(dots.clone(), RecursiveMode::NonRecursive)), "{watches:?}");
+        assert!(watches.contains(&(dots.join("mods/probe"), RecursiveMode::Recursive)), "{watches:?}");
+        assert_eq!(watches.len(), 2);
+        assert!(may_be_link(Path::new("settings.json")) && may_be_link(Path::new("mods/probe")));
+        assert!(!may_be_link(Path::new("mods/probe/main.js")) && !may_be_link(Path::new("view.json")));
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
