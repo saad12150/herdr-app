@@ -1160,6 +1160,20 @@ fn theme_tiles_show_the_full_name_on_hover(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn look_shows_accent_swatches(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let mut p = props();
+    p["section"] = json!("look");
+    let values = fixture(true, p, updates("current", "current"));
+    let tree = describe_with_values(cx, &staged, "frame/settings", values, None).unwrap();
+    for id in ["st-ac-theme", "st-ac-Indigo", "st-ac-Purple"] {
+        let swatch = tree.lines().find(|l| l.contains(id)).unwrap_or_else(|| panic!("no {id} in the Look section"));
+        assert!(swatch.contains(":tooltip["), "{id} should have a tooltip: {swatch}");
+    }
+}
+
+#[gpui::test]
 fn confirm_dialog_background_follows_the_frame_corners(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();

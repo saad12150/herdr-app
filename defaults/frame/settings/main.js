@@ -21,6 +21,29 @@ const APPEARANCES = [
   ["light", "Light"],
   ["dark", "Dark"],
 ];
+// Accent swatches. Any other color goes in the hex field next to them.
+const ACCENTS = [
+  ["Indigo", "#5e6ad2"],
+  ["Blue", "#3b82f6"],
+  ["Cyan", "#06b6d4"],
+  ["Teal", "#14b8a6"],
+  ["Green", "#22c55e"],
+  ["Yellow", "#eab308"],
+  ["Orange", "#f97316"],
+  ["Red", "#ef4444"],
+  ["Pink", "#ec4899"],
+  ["Purple", "#a855f7"],
+];
+
+// Black or white, whichever reads better on `hex` (WCAG relative luminance).
+function inkOn(hex) {
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return (l + 0.05) / 0.05 > 1.05 / (l + 0.05) ? "#000000" : "#ffffff";
+}
 
 // What the app uses when settings.json names no font (settings.rs).
 const DEFAULT_FONT = "JetBrains Mono";
@@ -34,6 +57,11 @@ export default class Settings extends View {
     this.filter = "";
     this.fontInput = InputState.new({ placeholder: "Type to search fonts" });
     this.fontInput.on("change", (_e, cx) => { this.filter = this.fontInput.value(); cx.notify(); });
+    this.accentInput = InputState.new({ placeholder: "#rrggbb" });
+    this.accentInput.on("change", (_e, cx) => {
+      const hex = this.accentInput.value().trim().replace(/^#?/, "#").toLowerCase();
+      if (/^#[0-9a-f]{6}$/.test(hex) && hex !== this.person.colors?.accent) this.setAccent(hex, cx);
+    });
     this.renameInput = InputState.new();
     this.renameInput.on("focus", (_e, cx) => { this.renameFocused = true; cx.notify(); });
     this.renameInput.on("blur", (_e, cx) => { this.renameFocused = false; cx.notify(); });
@@ -61,6 +89,8 @@ export default class Settings extends View {
     this.handle.focus();
     cx.spawn(async (cx) => {
       await this.load();
+      const accent = this.person.colors?.accent;
+      if (typeof accent === "string") this.accentInput.set_value(accent);
       if (this.section === "machines") await this.loadMachines();
       cx.notify();
     });
@@ -519,6 +549,67 @@ export default class Settings extends View {
       );
   }
 
+  // `hex` null goes back to the theme's own accent. Writes colors.accent and
+  // a readable accent_foreground to settings.json, over every theme.
+  setAccent(hex, cx) {
+    this.change((p) => {
+      const colors = p.colors && typeof p.colors === "object" && !Array.isArray(p.colors) ? p.colors : {};
+      if (hex === null) {
+        delete colors.accent;
+        delete colors.accent_foreground;
+      } else {
+        colors.accent = hex;
+        colors.accent_foreground = inkOn(hex);
+      }
+      if (Object.keys(colors).length) p.colors = colors;
+      else delete p.colors;
+    }, cx);
+  }
+
+  accentPicker(t, cx) {
+    const mine = this.person.colors?.accent?.toLowerCase() ?? null;
+    const own = themes().find((x) => x.name === settings().theme)?.colors.accent ?? t.accent;
+    const swatch = (id, label, color, on, value) =>
+      div()
+        .id(id)
+        .role("button")
+        .accessibility_label(label)
+        .aria_selected(on)
+        .tooltip(label)
+        .w(24)
+        .h(24)
+        .p(2)
+        .rounded(12)
+        .border_2()
+        .border_color(on ? t.foreground : "#00000000")
+        .cursor_pointer()
+        .on_click((_e, cx) => {
+          this.accentInput.set_value(value ?? "");
+          this.setAccent(value, cx);
+        })
+        .child(div().w_full().h_full().rounded(10).bg(color));
+    return h_flex()
+      .max_w_full()
+      .flex_wrap()
+      .items_center()
+      .gap(4)
+      .child(swatch("st-ac-theme", "Theme's own", own, mine === null, null))
+      .child(div().w(1).h(18).mx(4).bg(t.border))
+      .children(ACCENTS.map(([label, hex]) => swatch(`st-ac-${label}`, label, hex, mine === hex, hex)))
+      .child(
+        div()
+          .ml(6)
+          .w(96)
+          .px(8)
+          .rounded(7)
+          .border_1()
+          .border_color(t.border)
+          .bg(t.raised)
+          .text_size(13)
+          .child(Input.new(this.accentInput).h(26).text_color(t.foreground)),
+      );
+  }
+
   // The font in use, written in itself; a click opens the list.
   fontButton(t, which, family, def) {
     const open = this.picking === which;
@@ -665,7 +756,8 @@ export default class Settings extends View {
         this.row(t, "Appearance", "Light or dark, or as your system is now.", this.appearancePicker(t, cx)),
         this.row(t, "Dark", null, this.themePicker(t, false)),
         this.row(t, "Light", null, this.themePicker(t, true)),
-      ], "For the layout you're in: each layout keeps its own light and dark theme."))
+        this.row(t, "Accent", "Buttons, switches, focus and selection. Pick one, or type a hex color.", this.accentPicker(t, cx)),
+      ], "For the layout you're in: each layout keeps its own light and dark theme. The accent is yours in every theme."))
       .child(this.group(t, "Size and fonts", typography));
   }
 
