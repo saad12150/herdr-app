@@ -1639,6 +1639,12 @@ pub fn init(cx: &mut App) {
     apply_theme(cx);
 }
 
+/// Every panel's scroll bar has round ends, like a terminal's: a radius past half the bar's width,
+/// which the bar cuts to fit.
+fn round_scrollbars() -> gpui_base::ScrollbarStyles {
+    gpui_base::ScrollbarStyles::default().thumb(|thumb| thumb.radius(gpui::px(999.)))
+}
+
 /// Maps the theme onto the tokens mods read through `cx.theme().colors`.
 pub fn apply_theme(cx: &mut App) {
     let t = crate::settings::theme();
@@ -1659,6 +1665,7 @@ pub fn apply_theme(cx: &mut App) {
             let theme = gpui_base::Theme::global_mut(cx);
             theme.appearance = if crate::settings::get().dark { gpui_base::ThemeAppearance::Dark } else { gpui_base::ThemeAppearance::Light };
             theme.tokens.colors = colors;
+            theme.scrollbar = theme.scrollbar.clone().with_styles(round_scrollbars());
         }
         Err(e) => tracing::error!("theme did not map onto mod tokens: {e}"),
     }

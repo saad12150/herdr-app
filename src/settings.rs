@@ -300,17 +300,18 @@ fn mix(a: u32, b: u32, t: f32) -> u32 {
 /// Every color the app and mods use, resolved. Values are `#rrggbb` or `#rrggbbaa`.
 pub type Theme = BTreeMap<String, String>;
 
-/// The panel colors around a palette. `chrome` (sidebars, bars) and
-/// `canvas` (behind cards) step away from the terminal's background:
+/// The panel colors around a palette. `chrome` (sidebars, tab bar) is the
+/// terminal's own background, so the panels and the terminal look like one
+/// surface. Only `canvas` (the window frame, behind cards) steps away from it:
 /// darker on a dark theme, toward warm grey on a light one.
 fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
     let bg = p.background;
     let light = is_light(bg);
     let fg = if light { 0x1b1b1e } else { 0xeeeeef };
     let [working, blocked, done] = p.status.unwrap_or([p.ansi[3], p.ansi[1], p.ansi[4]]);
-    let (popover, raised, hover, selected, border, input, canvas, chrome) = if light {
+    let (popover, raised, hover, selected, border, input, canvas) = if light {
         let warm = 0xe8e8e2;
-        (hex(bg), hex(mix(bg, 0, 0.035)), "#0000000c".into(), "#00000012".into(), "#00000017".into(), "#00000026".into(), mix(bg, warm, 0.2), mix(bg, warm, 0.6))
+        (hex(bg), hex(mix(bg, 0, 0.035)), "#0000000c".into(), "#00000012".into(), "#00000017".into(), "#00000026".into(), mix(bg, warm, 0.2))
     } else {
         (
             hex(mix(bg, 0xffffff, 0.06)),
@@ -320,7 +321,6 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
             "#ffffff18".into(),
             "#ffffff24".into(),
             mix(bg, 0, 0.16),
-            mix(bg, 0, 0.32),
         )
     };
     let mut t: Theme = [
@@ -329,7 +329,7 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
         ("foreground", hex(fg)),
         ("surface", hex(bg)),
         ("canvas", hex(canvas)),
-        ("chrome", hex(chrome)),
+        ("chrome", hex(bg)),
         ("popover", popover),
         ("raised", raised),
         ("hover", hover),
@@ -359,6 +359,14 @@ fn resolve(p: &Palette, overrides: &BTreeMap<String, String>) -> Theme {
     }
     for (k, v) in overrides {
         t.insert(k.clone(), v.clone());
+    }
+    // A changed background takes the panels with it, except across light and dark (win98: a
+    // black terminal in a light window), where the panels' text would not be readable.
+    if let Some(changed) = overrides.get("background").filter(|_| !overrides.contains_key("chrome"))
+        && changed.len() == 7
+        && u32::from_str_radix(&changed[1..], 16).is_ok_and(|c| is_light(c) == light)
+    {
+        t.insert("chrome".into(), changed.clone());
     }
     t
 }
@@ -1118,6 +1126,19 @@ mod tests {
         let restored: Person = serde_json::from_str(&saved).unwrap();
         assert!(Settings::compose(&restored, &crate::layout::Look::default(), true).terminal_rtl);
         assert!(serde_json::from_str::<Person>(r#"{"terminal_rtl":"yes"}"#).is_err());
+    }
+
+    #[test]
+    fn panels_share_the_terminals_background() {
+        for name in PRESETS {
+            let t = resolve(preset(name).unwrap(), &BTreeMap::new());
+            assert_eq!(t["chrome"], t["background"], "{name}");
+            assert_ne!(t["canvas"], t["background"], "{name}");
+        }
+        let with = |k: &str, v: &str| BTreeMap::from([(k.to_string(), v.to_string())]);
+        assert_eq!(resolve(&GRAPHITE, &with("background", "#131619"))["chrome"], "#131619");
+        assert_eq!(resolve(&GRAPHITE, &with("chrome", "#000000"))["chrome"], "#000000");
+        assert_eq!(resolve(&PAPER, &with("background", "#000000"))["chrome"], "#ffffff");
     }
 
     #[test]
