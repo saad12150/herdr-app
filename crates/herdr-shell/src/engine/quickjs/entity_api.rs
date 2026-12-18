@@ -537,6 +537,66 @@ pub fn install(ctx: &Ctx<'_>, module: &Object<'_>, runtime: Weak<ShellRuntime>) 
         ),
     )?;
 
+    // HERDR: replace the fills a find bar draws over its matches. The ranges
+    // come as JSON: a find bar can pass thousands, more than plain data allows.
+    let highlight_editor = runtime.clone();
+    globals.set(
+        "__editor_set_highlights",
+        Func::from(
+            move |ctx: Ctx<'_>,
+                  handle: EntityHandle,
+                  ranges: String,
+                  options: String|
+                  -> JsResult<()> {
+                refuse_mutation_in_render(&ctx, "set_highlights")?;
+                let ranges: Vec<crate::input_tokens::HighlightRange> =
+                    serde_json::from_str(&ranges).map_err(|error| {
+                        Exception::throw_type(&ctx, &format!("set_highlights ranges: {error}"))
+                    })?;
+                let options: crate::input_tokens::HighlightOptions =
+                    serde_json::from_str(&options).map_err(|error| {
+                        Exception::throw_type(&ctx, &format!("set_highlights options: {error}"))
+                    })?;
+                let color = |value: &Option<String>| -> JsResult<Option<gpui::Hsla>> {
+                    value
+                        .as_ref()
+                        .map(|value| {
+                            crate::value::Bridged::Str(value.clone())
+                                .as_color()
+                                .map_err(|error| Exception::throw_type(&ctx, &error.to_string()))
+                        })
+                        .transpose()
+                };
+                let fill = color(&options.color)?;
+                let current_fill = color(&options.current_color)?;
+                let current = options
+                    .current
+                    .filter(|ix| ix.is_finite() && *ix >= 0. && ix.fract() == 0.)
+                    .map(|ix| ix as usize);
+                let (state, highlights) = alive(&ctx, &highlight_editor)?
+                    .entities()
+                    .editor_highlights(handle)
+                    .ok_or_else(|| {
+                        Exception::throw_type(&ctx, "this editor state has been released")
+                    })?;
+                scope::with_current(|_, cx| {
+                    let text = state.read(cx).value();
+                    let decorations = crate::input_tokens::editor_highlights(
+                        &text,
+                        &ranges,
+                        current,
+                        fill,
+                        current_fill,
+                    )?;
+                    highlights.set(decorations, cx);
+                    Ok(())
+                })
+                .ok_or_else(|| needs_call(&ctx, "set_highlights()"))?
+                .map_err(|error| super::state_operation_error(&ctx, error))
+            },
+        ),
+    )?;
+
     let focus_editor = runtime.clone();
     globals.set(
         "__editor_focus",

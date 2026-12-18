@@ -28,8 +28,8 @@ use gpui::{App, AppContext as _, Entity, EntityId, FocusHandle, Subscription, Wi
 use gpui_base::{ScrollbarHandle, VirtualListScrollHandle};
 use gpui_base::dock::{DockArea, DockEvent};
 use gpui_base::input::{
-    EditorState, InputBaseState, InputEditorStyle, InputEvent, InputModeKind, InputState, TabSize,
-    TextareaState,
+    EditorState, InputBaseState, InputEditorStyle, InputEvent, InputModeKind, InputState,
+    RangeDecorationCollection, TabSize, TextareaState,
 };
 use gpui_base::slider::{SliderEvent, SliderScale, SliderState, SliderValue};
 use gpui_base::{CalendarEvent, CalendarState, OtpEvent, OtpState};
@@ -92,6 +92,8 @@ enum Record {
         // HERDR: presentation overrides stay with the retained script editor.
         font_family: Option<String>,
         font_size: Option<f32>,
+        // HERDR: the fills a script sets with `set_highlights` (find matches).
+        highlights: RangeDecorationCollection,
         application: Option<Rc<ApplicationGeneration>>,
         subscriptions: Vec<Subscription>,
     },
@@ -495,10 +497,13 @@ impl EntityStore {
             state
         });
         state.update(cx, |state, cx| state.set_value(options.value, window, cx));
+        let highlights =
+            state.update(cx, |state, cx| state.create_range_decorations_collection(Vec::new(), cx));
         self.push(Record::Editor {
             state,
             font_family: options.font_family,
             font_size: options.font_size,
+            highlights,
             application,
             subscriptions: Vec::new(),
         })
@@ -508,6 +513,19 @@ impl EntityStore {
     pub fn editor(&self, handle: EntityHandle) -> Option<Entity<EditorState>> {
         match self.record(handle) {
             Some(Record::Editor { state, .. }) => Some(state.clone()),
+            _ => None,
+        }
+    }
+
+    // HERDR: the editor and the collection its `set_highlights` replaces.
+    pub(crate) fn editor_highlights(
+        &self,
+        handle: EntityHandle,
+    ) -> Option<(Entity<EditorState>, RangeDecorationCollection)> {
+        match self.record(handle) {
+            Some(Record::Editor {
+                state, highlights, ..
+            }) => Some((state.clone(), highlights.clone())),
             _ => None,
         }
     }
@@ -1227,6 +1245,17 @@ impl EntityStore {
             .values()
             .find_map(|stored| match &stored.record {
                 Record::Editor { state, .. } => Some(state.clone()),
+                _ => None,
+            })
+    }
+
+    // HERDR: test what `set_highlights` left on the first editor.
+    #[cfg(test)]
+    pub(crate) fn first_editor_highlights(&self) -> Option<RangeDecorationCollection> {
+        self.records
+            .values()
+            .find_map(|stored| match &stored.record {
+                Record::Editor { highlights, .. } => Some(highlights.clone()),
                 _ => None,
             })
     }

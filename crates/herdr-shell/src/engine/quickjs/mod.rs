@@ -7337,6 +7337,9 @@ globalThis.__gpui = (() => {
           selected_range: () => __editor_text_call(handle, "selected_range", []),
           set_selected_range: (range) => __editor_text_call(handle, "set_selected_range", [range]),
           replace: (text) => __editor_text_call(handle, "replace", [String(text)]),
+          reveal_range: (range) => __editor_text_call(handle, "reveal_range", [range]),
+          set_highlights: (ranges, options = {}) =>
+            __editor_set_highlights(handle, JSON.stringify(ranges ?? []), JSON.stringify(options ?? {})),
           value: () => __editor_value(handle),
           set_value: (value) => __editor_set_value(handle, String(value)),
           on: (event, handler) => __editor_on(handle, String(event), handler),

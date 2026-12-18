@@ -586,6 +586,10 @@ pub struct Node {
     /// Root only: the mod that shows notifications (default: `toast`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toast: Option<String>,
+    /// Root only: how far notifications stay from the window's top, right and bottom
+    /// edges, in px (default: 16 each). A layout with bars clears them with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toast_inset: Option<[f32; 3]>,
     /// Dragging this node moves the window; a double-click maximizes it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub window_drag: bool,
@@ -653,6 +657,7 @@ impl Node {
             terminal_menu: None,
             link_handlers: Vec::new(),
             toast: None,
+            toast_inset: None,
             window_drag: false,
             window_blur: false,
         }

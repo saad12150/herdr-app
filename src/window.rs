@@ -420,6 +420,29 @@ struct Overlay {
     /// The app's own screen (a `frame-` mod: What's new, the welcome): only
     /// its own close ends it, never a layout switch.
     frame: bool,
+    /// What it was opened with (`popup_source`), to know the same popup again.
+    source: Option<Value>,
+}
+
+/// A popup the current press closed by landing beside it. If that press was on the popup's own
+/// button, the click opens the same popup again: a second click has to close it instead.
+struct Dismissed {
+    source: Value,
+    /// The press ended here. A button may take a moment to open its popup (a command, a read).
+    released: Option<Instant>,
+}
+
+impl Dismissed {
+    const GRACE: Duration = Duration::from_millis(500);
+
+    fn holds(&self, source: &Value) -> bool {
+        self.source == *source && self.released.is_none_or(|at| at.elapsed() < Self::GRACE)
+    }
+}
+
+/// Which popup a spec opens: its mod or layout, props and place. Not its size, which follows its content.
+fn popup_source(spec: &Value) -> Value {
+    json!([spec.get("mod"), spec.get("layout"), spec.get("props"), spec.get("at")])
 }
 
 enum DividerResize {
@@ -538,6 +561,7 @@ pub struct AppWindow {
     documents: std::collections::BTreeMap<String, crate::mirror_sync::Slot>,
     initial_view: Option<crate::mirror::View>,
     pointer: Point<Pixels>,
+    dismissed: Option<Dismissed>,
     /// Where a press on a `window_drag` node started, until it moves the window.
     drag_from: Option<Point<Pixels>>,
     titlebar_applied: Option<(crate::layout::Titlebar, Option<[f32; 2]>)>,
@@ -661,6 +685,7 @@ impl AppWindow {
             },
             initial_view: std::fs::read_to_string(file("view.json")).ok().and_then(|s| serde_json::from_str(&s).ok()),
             pointer: Point::default(),
+            dismissed: None,
             drag_from: None,
             titlebar_applied: None,
             // Windows open opaque: leave the platform alone until a layout asks for blur.
@@ -4341,6 +4366,7 @@ impl AppWindow {
             place,
             key: key.clone(),
             frame: spec.get("mod").and_then(Value::as_str).is_some_and(|m| m.starts_with("frame-")),
+            source: (kind == OverlayKind::Popup).then(|| popup_source(&spec)),
         });
         if let Some(k) = &key {
             if spec.get("keep").and_then(Value::as_bool) == Some(true) {
@@ -4361,6 +4387,16 @@ impl AppWindow {
             }
         } else {
             self.publish_shown_copies();
+        }
+        // The click that closed this popup was on its own button: it stays closed. Opened first, so
+        // the mod's close() runs and whoever opened it learns that it is gone.
+        if let Some(o) = self.overlays.last()
+            && let (Some(source), Some(dismissed)) = (&o.source, &self.dismissed)
+            && dismissed.holds(source)
+        {
+            let id = o.id.clone();
+            self.dismissed = None;
+            self.remove_overlay(&id, window, cx);
         }
         cx.notify();
     }
@@ -5410,7 +5446,7 @@ impl AppWindow {
         let mut windows = Vec::new();
         let mut overlays = Vec::new();
         let mut toasts = Vec::new();
-        let inset = settings::z(16.0);
+        let [inset_top, inset_right, inset_bottom] = self.chrome.toast_inset.unwrap_or([16.0; 3]).map(|v| settings::z(v.max(0.0)));
         let gap = settings::z(8.0);
         for o in &self.overlays {
             let id = o.id.clone();
@@ -5435,7 +5471,7 @@ impl AppWindow {
                 .when(o.kind == OverlayKind::Toast && !fit_toast, |d| d.flex_none())
                 .when(fit_toast, |d| {
                     d.min_h(settings::z(72.0).min(h))
-                        .max_w((viewport.width - inset * 2.0).max(px(1.0)))
+                        .max_w((viewport.width - inset_right * 2.0).max(px(1.0)))
                         .overflow_y_scroll()
                 })
                 .when(!fit_toast, |d| d.flex())
@@ -5480,7 +5516,11 @@ impl AppWindow {
                         div()
                             .absolute()
                             .inset_0()
-                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, w, cx| this.close_overlay(&id, w, cx)))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, w, cx| {
+                                let source = this.overlays.iter().find(|o| o.id == id).and_then(|o| o.source.clone());
+                                this.dismissed = source.map(|source| Dismissed { source, released: None });
+                                this.close_overlay(&id, w, cx);
+                            }))
                             .on_mouse_down(MouseButton::Right, cx.listener({
                                 let id = o.id.clone();
                                 move |this, _, w, cx| this.close_overlay(&id, w, cx)
@@ -5515,8 +5555,8 @@ impl AppWindow {
         // The padding gives the cards' shadows room while keeping their positions.
         let shadow = px(16.0);
         windows.push(
-            div().absolute().right(inset).bottom(inset)
-                .max_h((viewport.height - inset * 2.0).max(px(0.0)))
+            div().absolute().right(inset_right).bottom(inset_bottom)
+                .max_h((viewport.height - inset_top - inset_bottom).max(px(0.0)))
                 .flex().flex_col().items_end().gap(gap)
                 .children(update_error_slot)
                 .when(!toasts.is_empty(), |layer| layer.child(
@@ -5979,6 +6019,7 @@ fn dock(root: &mut Node, block: Node, place: &str, wrapper_id: String) {
     }
     let mut old = std::mem::replace(root, Node::new("", Kind::Row { children: vec![] }));
     let toast = old.toast.take();
+    let toast_inset = old.toast_inset.take();
     let terminal_menu = old.terminal_menu.take();
     let link_handlers = std::mem::take(&mut old.link_handlers);
     let options = old.options.take();
@@ -5986,6 +6027,7 @@ fn dock(root: &mut Node, block: Node, place: &str, wrapper_id: String) {
     let mut wrapper = Node::container(wrapper_id, axis, children);
     wrapper.options = options;
     wrapper.toast = toast;
+    wrapper.toast_inset = toast_inset;
     wrapper.terminal_menu = terminal_menu;
     wrapper.link_handlers = link_handlers;
     wrapper.divider = Some(Divider { width: 1.0, color: "border".into(), hover: None, active: None });
@@ -6223,6 +6265,13 @@ impl Render for AppWindow {
             .track_focus(&self.focus)
             // `layout:<name>` key sections apply while that layout shows.
             .key_context(key_context("Herdr", "layout", &self.layout_name))
+            // Each press starts over; the popup it closes is noted after this (`Dismissed`).
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.dismissed = None))
+            .capture_any_mouse_up(cx.listener(|this, _, _, _| {
+                if let Some(d) = &mut this.dismissed {
+                    d.released.get_or_insert_with(Instant::now);
+                }
+            }))
             .size_full()
             .relative()
             .bg(background)
@@ -6274,7 +6323,10 @@ impl Render for AppWindow {
                     }
                 }
             }))
-            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| this.pointer = ev.position))
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                this.pointer = ev.position;
+                crate::keys::mouse_down(ev.modifiers, cx);
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 this.drag_window(ev, window);
                 if this.drag.is_none() {
@@ -9438,6 +9490,57 @@ export default class SystemToast extends View {
     }
 
     #[test]
+    fn a_second_click_on_its_button_closes_a_popup() {
+        in_own_process("popup_button_toggles");
+    }
+
+    #[gpui::test]
+    fn popup_button_toggles(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("popup_button_toggles") {
+            return;
+        }
+        // Two buttons side by side, each with its own popup lower in the window.
+        let fixture = r#"import { View, div } from "gpui-kit";
+import { openOverlay, props, setShared, shared } from "herdr";
+export default class Fixture extends View {
+  async close() {
+    if (shared("popup-test.open") === props()?.overlay) setShared("popup-test.open", null);
+  }
+  render() {
+    if (props()?.menu) return div().size(50);
+    const button = (menu) => div().id(menu).w(100).h(60)
+      .on_click(() => setShared("popup-test.open", openOverlay({ mod: "popup-fixture", kind: "popup", width: 50, height: 50, at: { x: 300, y: 300 }, props: { menu } })));
+    return div().size_full().flex().child(button("a")).child(button("b"));
+  }
+}
+"#;
+        let layout = json!({ "id": "root", "type": "row", "children": [
+            { "type": "block", "id": "bar", "content": { "mod": "popup-fixture" } },
+        ] });
+        let (view, cx) = open_window(cx, "popup-fixture", fixture, layout);
+        let mut click = |x: f32| {
+            let at = gpui::point(gpui::px(x), gpui::px(30.0));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+            cx.simulate_click(at, gpui::Modifiers::default());
+            cx.run_until_parked();
+            view.update(cx, |this, _| {
+                let menus = this.overlays.iter().filter(|o| o.kind == super::OverlayKind::Popup);
+                menus.filter_map(|o| o.source.as_ref()?[2]["menu"].as_str().map(str::to_owned)).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(click(50.0), ["a"]);
+        assert_eq!(click(50.0), Vec::<String>::new(), "the second click closes it");
+        assert_eq!(crate::mods::shared("popup-test.open"), Some(serde_json::Value::Null), "and its opener is told");
+        assert_eq!(click(50.0), ["a"], "the third opens it again");
+        assert_eq!(click(150.0), ["b"], "another button's popup opens at once");
+        assert_eq!(click(600.0), Vec::<String>::new());
+        assert_eq!(click(150.0), ["b"], "a click elsewhere closed it, so its button opens it");
+    }
+
+    #[test]
     fn overlapping_toasts_and_dialogs_route_input_in_opening_order() {
         in_own_process("toast_dialog_order");
     }
@@ -9806,6 +9909,10 @@ export default class Probe extends View { render() { return div().child("probe")
         root.toast = Some("system-toast".into());
         let restored: super::Node = serde_json::from_value(serde_json::to_value(&root).unwrap()).unwrap();
         assert_eq!(restored.toast.as_deref(), Some("system-toast"));
+        assert_eq!(restored.toast_inset, None);
+        root.toast_inset = Some([45.0, 43.0, 35.0]);
+        let restored: super::Node = serde_json::from_value(serde_json::to_value(&root).unwrap()).unwrap();
+        assert_eq!(restored.toast_inset, Some([45.0, 43.0, 35.0]));
     }
 
     #[test]

@@ -302,6 +302,8 @@ pub fn install(bindings: Vec<KeyBinding>, cx: &mut App) {
         cx.set_global(KitKeys(kit));
     }
     let kit = cx.global::<KitKeys>().0.clone();
+    let (taps, bindings) = bindings.into_iter().partition(|b| double_tap_key(b).is_some());
+    install_double_taps(taps, cx);
     cx.clear_key_bindings();
     cx.bind_keys(kit);
     cx.bind_keys(bindings);
@@ -312,6 +314,99 @@ pub fn install(bindings: Vec<KeyBinding>, cx: &mut App) {
     // The menu bar shows the keys it finds when it's built.
     #[cfg(target_os = "macos")]
     crate::macos::refresh_menus(cx);
+}
+
+/// The longest time between the two taps of a double tap, as in IntelliJ.
+pub const DOUBLE_TAP: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// The names GPUI gives a modifier key that is pressed and released alone.
+const MODIFIER_KEYS: [&str; 5] = ["shift", "control", "alt", "platform", "function"];
+
+/// A double tap of one modifier key alone, such as `"shift shift"`.
+/// GPUI sends a bare `shift` keystroke when Shift is released with no other
+/// key and no other modifier pressed since it went down.
+fn double_tap_key(binding: &KeyBinding) -> Option<&str> {
+    match binding.keystrokes() {
+        [a, b] if a.inner() == b.inner()
+            && a.inner().modifiers == gpui::Modifiers::none()
+            && MODIFIER_KEYS.contains(&a.inner().key.as_str()) => Some(a.inner().key.as_str()),
+        _ => None,
+    }
+}
+
+fn modifier_held(modifiers: gpui::Modifiers, key: &str) -> bool {
+    match key {
+        "shift" => modifiers.shift,
+        "control" => modifiers.control,
+        "alt" => modifiers.alt,
+        "platform" => modifiers.platform,
+        "function" => modifiers.function,
+        _ => false,
+    }
+}
+
+/// Double tap bindings stay out of the GPUI keymap. As a two-stroke binding,
+/// the first tap would wait there for 1 s, and its key release would not
+/// reach `on_modifiers_changed` listeners.
+#[derive(Default)]
+struct DoubleTaps {
+    bindings: Vec<KeyBinding>,
+    /// The last lone tap: its key, its window and when it happened.
+    last: Option<(String, gpui::WindowId, std::time::Instant)>,
+    /// The modifiers held during the last click. Their release is not a tap.
+    clicked: gpui::Modifiers,
+    _interceptor: Option<gpui::Subscription>,
+}
+impl gpui::Global for DoubleTaps {}
+
+fn install_double_taps(bindings: Vec<KeyBinding>, cx: &mut App) {
+    if !cx.has_global::<DoubleTaps>() {
+        let interceptor = cx.intercept_keystrokes(double_tap_keystroke);
+        cx.set_global(DoubleTaps { _interceptor: Some(interceptor), ..Default::default() });
+    }
+    let taps = cx.global_mut::<DoubleTaps>();
+    taps.bindings = bindings;
+    taps.last = None;
+}
+
+/// A mouse press between two taps ends the double tap. A modifier held
+/// during the press (shift-click) makes its release no tap.
+pub fn mouse_down(modifiers: gpui::Modifiers, cx: &mut App) {
+    if cx.has_global::<DoubleTaps>() {
+        let taps = cx.global_mut::<DoubleTaps>();
+        taps.last = None;
+        taps.clicked = modifiers;
+    }
+}
+
+fn double_tap_keystroke(event: &gpui::KeystrokeEvent, window: &mut gpui::Window, cx: &mut App) {
+    let now = cx.background_executor().now();
+    let id = window.window_handle().window_id();
+    let stroke = &event.keystroke;
+    let taps = cx.global_mut::<DoubleTaps>();
+    let lone = stroke.modifiers == gpui::Modifiers::none() && MODIFIER_KEYS.contains(&stroke.key.as_str());
+    let clicked = std::mem::take(&mut taps.clicked);
+    if !lone || modifier_held(clicked, &stroke.key) {
+        taps.last = None;
+        return;
+    }
+    let second = taps.last.take().is_some_and(|(key, window, at)| {
+        key == stroke.key && window == id && now.saturating_duration_since(at) <= DOUBLE_TAP
+    });
+    if !second {
+        taps.last = Some((stroke.key.clone(), id, now));
+        return;
+    }
+    // As in the keymap, the most specific section wins, and the later binding wins a tie.
+    let action = taps.bindings.iter()
+        .filter(|b| double_tap_key(b) == Some(stroke.key.as_str()))
+        .filter_map(|b| Some((b.predicate().map_or(Some(0), |p| p.depth_of(&event.context_stack))?, b)))
+        .max_by_key(|(depth, _)| *depth)
+        .map(|(_, b)| b.action().boxed_clone());
+    // `"terminal"` in a section switches the double tap off there.
+    if let Some(action) = action.filter(|a| !a.as_any().is::<NoAction>()) {
+        window.dispatch_action(action, cx);
+    }
 }
 
 #[cfg(test)]
@@ -534,5 +629,128 @@ mod tests {
         assert_eq!(stroke.key, "/");
         assert!(stroke.modifiers.control);
         assert!(stroke.modifiers.shift);
+    }
+
+    struct TapView {
+        focus: gpui::FocusHandle,
+        hits: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl gpui::Render for TapView {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+            use gpui::{InteractiveElement as _, ParentElement as _, Styled as _};
+            let hits = self.hits.clone();
+            // As in the app: the window is `Herdr`, the focused terminal is `Terminal`.
+            gpui::div()
+                .key_context("Herdr")
+                .size_full()
+                .on_action(move |a: &herdr_shell::action::ShellAction, _, _| {
+                    assert_eq!(a.id(), "app.help");
+                    hits.set(hits.get() + 1);
+                })
+                .capture_any_mouse_down(|ev: &gpui::MouseDownEvent, _, cx| super::mouse_down(ev.modifiers, cx))
+                .child(gpui::div().key_context("Terminal").track_focus(&self.focus).size_full())
+        }
+    }
+
+    fn tap_window<'a>(cx: &'a mut gpui::TestAppContext, keys: &str) -> (&'a mut gpui::VisualTestContext, std::rc::Rc<std::cell::Cell<usize>>) {
+        let bindings = cx.read(|cx| super::parse(keys, cx)).unwrap();
+        cx.update(|cx| super::install(bindings, cx));
+        let hits = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (view, cx) = cx.add_window_view(|_, cx| TapView { focus: cx.focus_handle(), hits: hits.clone() });
+        let focus = cx.update(|_, cx| view.read(cx).focus.clone());
+        cx.update(|window, cx| {
+            window.focus(&focus, cx);
+            window.activate_window();
+        });
+        (cx, hits)
+    }
+
+    #[gpui::test]
+    fn a_quick_double_shift_runs_its_binding(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point, px};
+        use std::time::Duration;
+        let (cx, hits) = tap_window(cx, r#"{"global":{"shift shift":"app.help"}}"#);
+        let tap = |cx: &mut gpui::VisualTestContext| {
+            cx.simulate_modifiers_change(Modifiers::shift());
+            cx.simulate_modifiers_change(Modifiers::none());
+        };
+        let wait = |cx: &mut gpui::VisualTestContext, ms: u64| {
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            cx.run_until_parked();
+        };
+
+        // Two quick taps, also with a terminal focused. The first tap waits for nothing.
+        tap(cx);
+        cx.update(|window, _| assert!(!window.has_pending_keystrokes()));
+        wait(cx, 100);
+        tap(cx);
+        assert_eq!(hits.get(), 1);
+
+        // Too slow. The late tap counts as a new first tap.
+        wait(cx, 1000);
+        tap(cx);
+        wait(cx, 400);
+        tap(cx);
+        assert_eq!(hits.get(), 1);
+        wait(cx, 100);
+        tap(cx);
+        assert_eq!(hits.get(), 2);
+
+        // Capitals: Shift held with a letter is no tap.
+        wait(cx, 1000);
+        for _ in 0..2 {
+            cx.simulate_modifiers_change(Modifiers::shift());
+            cx.simulate_keystrokes("shift-a");
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+        // A key between the taps.
+        tap(cx);
+        cx.simulate_keystrokes("a");
+        tap(cx);
+        // Another modifier held with Shift.
+        wait(cx, 1000);
+        for _ in 0..2 {
+            cx.simulate_modifiers_change(Modifiers::shift());
+            cx.simulate_modifiers_change(Modifiers { shift: true, control: true, ..Default::default() });
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+        // Shift-click, twice: the Shift release after a click is no tap.
+        wait(cx, 1000);
+        for _ in 0..2 {
+            cx.simulate_modifiers_change(Modifiers::shift());
+            cx.simulate_mouse_down(point(px(5.), px(5.)), MouseButton::Left, Modifiers::shift());
+            cx.simulate_mouse_up(point(px(5.), px(5.)), MouseButton::Left, Modifiers::shift());
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+        // A shift-click, then one tap.
+        tap(cx);
+        // A click between the taps.
+        wait(cx, 1000);
+        tap(cx);
+        cx.simulate_mouse_down(point(px(5.), px(5.)), MouseButton::Left, Modifiers::none());
+        tap(cx);
+        // Control then Shift.
+        wait(cx, 1000);
+        cx.simulate_modifiers_change(Modifiers::control());
+        cx.simulate_modifiers_change(Modifiers::none());
+        tap(cx);
+        assert_eq!(hits.get(), 2);
+
+        // A clean double tap still works after all that.
+        wait(cx, 1000);
+        tap(cx);
+        tap(cx);
+        assert_eq!(hits.get(), 3);
+    }
+
+    #[gpui::test]
+    fn terminal_switches_a_double_tap_off(cx: &mut gpui::TestAppContext) {
+        let (cx, hits) = tap_window(cx, r#"{"global":{"shift shift":"app.help"},"terminal":{"shift shift":"terminal"}}"#);
+        for _ in 0..2 {
+            cx.simulate_modifiers_change(gpui::Modifiers::shift());
+            cx.simulate_modifiers_change(gpui::Modifiers::none());
+        }
+        assert_eq!(hits.get(), 0);
     }
 }

@@ -3295,6 +3295,21 @@ const BASE: &str = r#"  /** A row. */
     set_selected_range(range: InputRange): void;
     /** Replaces the selection with `text`, as typing would (one undo step). */
     replace(text: string): void;
+    /**
+     * HERDR: fills the background behind each range (UTF-16 offsets), as a
+     * find bar colours its matches. Each call replaces the whole set; `[]`
+     * clears it. The fills follow later edits until the next call. `color`
+     * fills every range (default: the text colour, faint), `current_color` the
+     * range at index `current`. A range that splits a character is skipped.
+     * Throws during render: call it from an event handler or a task.
+     */
+    set_highlights(ranges: InputRange[], options?: { color?: string; current?: number; current_color?: string }): void;
+    /**
+     * HERDR: scrolls `range` (UTF-16 offsets) on screen without moving the
+     * selection. A range already on screen stays put; one that has to scroll
+     * comes to the middle. Does nothing before the editor is first drawn.
+     */
+    reveal_range(range: InputRange): void;
     on(event: "change" | "submit" | "focus" | "blur" | "paste_other", handler: (event: InputEvent, cx: Context) => void): boolean;
     /** Changes the indent once the file's style is known. `hard_tabs` defaults to false. */
     set_tab_size(tab_size: number, hard_tabs?: boolean): void;

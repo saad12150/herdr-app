@@ -312,6 +312,7 @@ pub(crate) const EDITOR_METHODS: &[(&str, bool)] = &[
     ("selected_range", true),
     ("set_selected_range", false),
     ("replace", false),
+    ("reveal_range", false),
 ];
 pub(crate) fn invoke_editor(
     entity: &Entity<EditorState>,
@@ -335,8 +336,101 @@ pub(crate) fn invoke_editor(
             entity.update(cx, |state, cx| state.replace(text, window, cx));
             Ok(Data::Null)
         }
+        // HERDR: scroll a find match into view without moving the selection.
+        ("reveal_range", [value]) => {
+            let range = range(&entity.read(cx).value(), value)?;
+            entity.update(cx, |state, cx| state.reveal_range(range, cx));
+            Ok(Data::Null)
+        }
         _ => bail!("invalid arguments for editor state operation `{name}`"),
     }
+}
+
+/// HERDR: one range of `EditorState.set_highlights`, in UTF-16 offsets.
+#[derive(serde::Deserialize)]
+pub(crate) struct HighlightRange {
+    start: f64,
+    end: f64,
+}
+
+/// HERDR: the options of `EditorState.set_highlights`.
+#[derive(Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct HighlightOptions {
+    pub color: Option<String>,
+    pub current: Option<f64>,
+    pub current_color: Option<String>,
+}
+
+/// HERDR: UTF-16 offsets into `text` as UTF-8 byte offsets, worked out in one
+/// pass over the text however many there are. An offset past the end, or in
+/// the middle of a character (between the halves of a surrogate pair), is `None`.
+pub(crate) fn utf16_to_byte_offsets(text: &str, offsets: &[usize]) -> Vec<Option<usize>> {
+    let mut order: Vec<usize> = (0..offsets.len()).collect();
+    order.sort_unstable_by_key(|&ix| offsets[ix]);
+    let mut out = vec![None; offsets.len()];
+    let mut chars = text.char_indices();
+    let (mut utf16, mut byte) = (0usize, 0usize);
+    for ix in order {
+        let want = offsets[ix];
+        while utf16 < want {
+            let Some((at, ch)) = chars.next() else {
+                break;
+            };
+            utf16 += ch.len_utf16();
+            byte = at + ch.len_utf8();
+        }
+        if utf16 == want {
+            out[ix] = Some(byte);
+        }
+    }
+    out
+}
+
+/// HERDR: the fills `EditorState.set_highlights` draws: every range in
+/// `color`, the one at index `current` in `current_color`. A range that does
+/// not fall on character boundaries of `text` is left out; a range that is not
+/// two whole offsets with `start <= end` is an error.
+pub(crate) fn editor_highlights(
+    text: &str,
+    ranges: &[HighlightRange],
+    current: Option<usize>,
+    color: Option<gpui::Hsla>,
+    current_color: Option<gpui::Hsla>,
+) -> Result<Vec<gpui_base::input::RangeDecoration>> {
+    use gpui_base::input::{RangeDecoration, RangeDecorationStyle};
+    let whole = |value: f64| value.is_finite() && value >= 0. && value.fract() == 0.;
+    let mut offsets = Vec::with_capacity(ranges.len() * 2);
+    for (ix, range) in ranges.iter().enumerate() {
+        if !whole(range.start) || !whole(range.end) || range.start > range.end {
+            bail!(
+                "set_highlights: range {ix} must be whole UTF-16 offsets with start <= end"
+            );
+        }
+        offsets.push(range.start as usize);
+        offsets.push(range.end as usize);
+    }
+    let bytes = utf16_to_byte_offsets(text, &offsets);
+    Ok(bytes
+        .chunks(2)
+        .enumerate()
+        .filter_map(|(ix, pair)| {
+            let (Some(start), Some(end)) = (pair[0], pair[1]) else {
+                return None;
+            };
+            let fill = if current == Some(ix) {
+                current_color.or(color)
+            } else {
+                color
+            };
+            let decoration =
+                RangeDecoration::new(start..end).with_style(RangeDecorationStyle::Fill);
+            Some(match fill {
+                Some(fill) => decoration.with_color(fill),
+                None => decoration,
+            })
+        })
+        .collect())
 }
 
 /// Script callbacks for one input's tokens, adapted to the native
@@ -445,5 +539,50 @@ impl InlineTokenCallbacks {
             Some(listener) => on_token_hover(element, listener.clone()),
             None => element,
         }
+    }
+}
+
+#[cfg(test)]
+mod highlight_tests {
+    use super::*;
+
+    #[test]
+    fn utf16_offsets_become_byte_offsets_in_any_order() {
+        // "é" is 2 bytes and 1 UTF-16 unit; "😀" is 4 bytes and 2 units.
+        let text = "aé😀b";
+        assert_eq!(
+            utf16_to_byte_offsets(text, &[5, 0, 2, 4, 3, 6]),
+            vec![Some(8), Some(0), Some(3), Some(7), None, None]
+        );
+    }
+
+    #[test]
+    fn highlights_skip_split_characters_and_reject_bad_ranges() {
+        let text = "x😀 foo foo";
+        let ranges = |pairs: &[(f64, f64)]| {
+            pairs
+                .iter()
+                .map(|&(start, end)| HighlightRange { start, end })
+                .collect::<Vec<_>>()
+        };
+        let red = gpui::red();
+        let blue = gpui::blue();
+        let made = editor_highlights(
+            text,
+            &ranges(&[(4., 7.), (2., 3.), (8., 11.)]),
+            Some(2),
+            Some(red),
+            Some(blue),
+        )
+        .unwrap();
+        // The range that starts inside the emoji is left out.
+        assert_eq!(
+            made.iter().map(|d| d.range().clone()).collect::<Vec<_>>(),
+            vec![6..9, 10..13]
+        );
+        assert_eq!(made[0].color(), Some(red));
+        assert_eq!(made[1].color(), Some(blue));
+        assert!(editor_highlights(text, &ranges(&[(3., 1.)]), None, None, None).is_err());
+        assert!(editor_highlights(text, &ranges(&[(0.5, 1.)]), None, None, None).is_err());
     }
 }

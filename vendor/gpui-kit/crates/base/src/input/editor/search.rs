@@ -222,6 +222,15 @@ impl<M: InputModeKind> InputBaseState<M> {
         Some(range)
     }
 
+    /// HERDR: scroll so `range` (UTF-8 byte offsets) is on screen, without
+    /// moving the selection. A range already on screen stays put; one that has
+    /// to scroll is centred. A custom search UI calls this after selecting its
+    /// match. Nothing happens before the input is first laid out.
+    pub fn reveal_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        let offset = self.text.clip_offset(range.start.min(self.text.len()), sum_tree::Bias::Left);
+        self.scroll_to_with_padding(offset, None, ScrollPadding::Center, cx);
+    }
+
     /// Replace the current match and move on to the next one. Returns whether
     /// there was a match to replace.
     pub fn replace_current_search_match(

@@ -56,6 +56,9 @@ pub(super) const EDITOR_ELEMENT_ID: &str = "input-state";
 pub(crate) enum ScrollPadding {
     Minimal,
     SurroundingLines,
+    /// HERDR: a row that is already on screen stays put; one that has to
+    /// scroll into view is centred, as an editor's find does.
+    Center,
 }
 
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
@@ -3363,6 +3366,15 @@ impl<M: InputModeKind> InputBaseState<M> {
             f64::from(f32::from(bounds.size.height)),
             f64::from(f32::from(edge_height)),
         );
+
+        // HERDR: centre a row that is not already on screen.
+        if matches!(padding, ScrollPadding::Center)
+            && (target_y_f64 - was_y_f64).abs() > f64::EPSILON
+        {
+            let viewport_height_f64 = f64::from(f32::from(bounds.size.height));
+            target_y_f64 =
+                ((viewport_height_f64 - line_height_f64) / 2.0 - row_offset_y_f64).min(0.0);
+        }
 
         // Avoid necessary scroll, when it was already in the correct position.
         if direction == Some(MoveDirection::Up) {
@@ -8263,6 +8275,98 @@ mod tests {
                 target_y + line_height * 3.
                     <= state.last_bounds.as_ref().unwrap().size.height + px(0.1),
                 "search must preserve the configured surrounding-line padding"
+            );
+        });
+    }
+
+    // HERDR: a custom find bar scrolls its match into view without moving the
+    // selection: centred when it has to scroll, left alone when already shown.
+    #[gpui::test]
+    fn test_reveal_range_centres_an_offscreen_range_and_keeps_a_visible_one(
+        cx: &mut TestAppContext,
+    ) {
+        let input_view = InputView::new(cx);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        let text = (0..160)
+            .map(|row| format!("line {row}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let row_start = |row: usize| text.match_indices("line ").nth(row).unwrap().0;
+        let target = row_start(100)..row_start(100) + 4;
+        let near = row_start(102)..row_start(102) + 4;
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value(text.clone(), window, cx);
+                state.set_selected_range(0..0, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            input.update(cx, |state, cx| state.reveal_range(target.clone(), cx));
+        });
+        cx.run_until_parked();
+        let scrolled = input.read_with(&cx, |state, _| {
+            assert_eq!(state.selected_range(), 0..0, "the selection must not move");
+            let line_height = state.last_layout.as_ref().unwrap().line_height;
+            let height = state.last_bounds.as_ref().unwrap().size.height;
+            let row_y = line_height * 100. + state.scroll_handle.offset().y;
+            let middle = (height - line_height) / 2.;
+            assert!(
+                (row_y - middle).abs() <= line_height,
+                "row 100 at {row_y:?}, middle {middle:?}"
+            );
+            state.scroll_handle.offset().y
+        });
+        cx.update(|_, cx| {
+            input.update(cx, |state, cx| state.reveal_range(near.clone(), cx));
+        });
+        cx.run_until_parked();
+        input.read_with(&cx, |state, _| {
+            assert_eq!(
+                state.scroll_handle.offset().y,
+                scrolled,
+                "a range on screen keeps the scroll"
+            );
+        });
+    }
+
+    // HERDR: a find bar selects its match and reveals it in one handler; the
+    // selection's own minimal scroll must not stop the match being centred.
+    #[gpui::test]
+    fn test_select_then_reveal_range_in_one_update_centres_the_match(cx: &mut TestAppContext) {
+        let input_view = InputView::new(cx);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        let text = (0..160)
+            .map(|row| format!("line {row}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let start = text.match_indices("line ").nth(100).unwrap().0;
+        let target = start..start + 4;
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value(text.clone(), window, cx);
+                state.set_selected_range(0..0, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            input.update(cx, |state, cx| {
+                state.set_selected_range(target.clone(), cx);
+                state.reveal_range(target.clone(), cx);
+            });
+        });
+        cx.run_until_parked();
+        input.read_with(&cx, |state, _| {
+            assert_eq!(state.selected_range(), target);
+            let line_height = state.last_layout.as_ref().unwrap().line_height;
+            let height = state.last_bounds.as_ref().unwrap().size.height;
+            let row_y = line_height * 100. + state.scroll_handle.offset().y;
+            let middle = (height - line_height) / 2.;
+            assert!(
+                (row_y - middle).abs() <= line_height,
+                "row 100 at {row_y:?}, middle {middle:?}"
             );
         });
     }

@@ -340,6 +340,12 @@ Properties any node can have:
 - Root only: `"link_handlers": ["my-browser", "my-viewer"]` chooses which mods
   handle Ctrl-clicks (Cmd-clicks on macOS) in terminals, in order. Clone a
   shipped layout before adding link handlers.
+- A popup (`openOverlay` with `kind: "popup"`) closes on a second click on the button
+  that opened it: the click that closed it does not open the same one again (same mod,
+  props and `at`). Open it beside the button, not at the pointer, where it covers it.
+- Root only: `"toast_inset": [45, 43, 35]` keeps notifications that far from the
+  window's top, right and bottom edges, in px (default 16 each), so they clear
+  the layout's own bars.
 - Root only: `"toast": "my-toast"` chooses the mod that shows notifications
   (Herdr's own and every `notify()`), in place of the shipped `toast`; an
   unknown mod logs a warning and falls back to `toast`. It gets the same
@@ -731,6 +737,12 @@ shortcuts must then be added by hand.
   command's first argument), `send:<text>` (types into the terminal),
   `<mod>.<command>` (delivered to that mod's `nextCommand()`), or `terminal`
   (the program gets the key).
+- A modifier key tapped twice: `"shift shift": "tool-strip.search-all"` runs
+  when Shift is pressed and released alone twice within 300 ms, as in
+  IntelliJ's Search Everywhere. Also `ctrl ctrl`, `alt alt`, `cmd cmd`.
+  A tap counts only with no other key, modifier or click while it is down,
+  and no key or click between the two taps, so typing capitals never runs it.
+  `"terminal"` in a section switches it off there.
 - Named, typed command arguments use an object instead of a string:
   `"ctrl-shift-r": {"command": "layout.resize", "args": {"id": "sidebar", "px": 240}}`.
   `command` names an app command; `args` is an object (optional, defaults to `{}`).
@@ -1395,6 +1407,13 @@ Tab indents by 2 spaces. Set `tab_size` (1 to 16) for the number of spaces per
 indent and the spacing of the indent guides. Set `hard_tabs: true` to insert
 literal tabs. The text renderer chooses the displayed width of tab characters.
 Once a file's style is known, call `state.set_tab_size(4, false)`.
+A find bar in a mod colours its matches with
+`state.set_highlights(ranges, { color, current, current_color })`: `ranges` are
+`{ start, end }` in UTF-16 offsets (as `selected_range()`), `current` is the
+index of the range filled with `current_color`, and `[]` clears them. Each call
+replaces the whole set. `state.reveal_range(range)` scrolls a match on screen,
+to the middle when it has to scroll, without moving the selection. Call both
+from an event handler, not from `render`.
 A viewer opens beside the shell as a pane: `pane.split {direction, mod, props: { file }}`.
 The full surface is in `gpui-kit.d.ts` next to this file.
 

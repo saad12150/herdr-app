@@ -5696,6 +5696,55 @@ export default class Notes extends View {
     assert!(tree.contains("picked=6-11 after=15-15"), "{tree}");
 }
 
+// HERDR: a find bar colours its matches with `set_highlights` and scrolls to one
+// with `reveal_range`; both refuse to run during render.
+#[gpui::test]
+fn a_script_editor_highlights_ranges_and_reveals_one(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+    let runtime = ShellRuntime::new_isolated().expect("runtime");
+    cx.update(|cx| runtime.set_global(cx));
+    let source = r##"
+import { View, div } from "gpui-kit";
+import { Editor, EditorState } from "gpui-base";
+export default class Find extends View {
+  init() {
+    this.code = EditorState.new({ language: "markdown", value: "héllo foo 😀 foo" });
+    this.code.set_highlights([{ start: 6, end: 9 }, { start: 11, end: 12 }, { start: 13, end: 16 }],
+      { color: "#114957", current: 2, current_color: "#214283" });
+    this.code.reveal_range({ start: 13, end: 16 });
+    this.report = "";
+    for (const [name, call] of [
+      ["order", () => this.code.set_highlights([{ start: 3, end: 1 }])],
+      ["color", () => this.code.set_highlights([], { color: "teal" })],
+    ]) {
+      try { call(); this.report += ` ${name}=ok`; } catch (e) { this.report += ` ${name}=threw`; }
+    }
+  }
+  render(cx) {
+    let during = "ok";
+    try { this.code.set_highlights([]); } catch (e) { during = "threw"; }
+    return div().child(Editor.new(this.code).h(120)).child(`${this.report} render=${during}`);
+  }
+}
+"##;
+    let view_type = runtime.load_source("highlights", source).expect("load");
+    let window = cx.add_window(|_, _| Empty);
+    let mut context = VisualTestContext::from_window(*window.deref(), cx);
+    let object = context
+        .update(|window, cx| runtime.instantiate(&view_type, window, cx))
+        .expect("instantiate");
+    let tree = context
+        .update(|window, cx| runtime.render_to_spec(&object, None, window, cx))
+        .expect("editor render");
+    assert!(tree.contains("order=threw color=threw render=threw"), "{tree}");
+    let highlights = runtime.entities().first_editor_highlights().expect("highlights");
+    // UTF-8 byte ranges: "é" is two bytes, the emoji four; the range inside the emoji is left out.
+    let ranges = context.update(|_, cx| highlights.get_ranges(cx));
+    assert_eq!(ranges, vec![7..10, 16..19]);
+    let editor = runtime.entities().first_editor().expect("editor");
+    editor.read_with(&context, |state, _| assert_eq!(state.selected_range(), 0..0));
+}
+
 // HERDR: a live editor switches wrapping both ways and keeps its text and selection.
 #[gpui::test]
 fn a_script_editor_toggles_soft_wrap_in_place(cx: &mut TestAppContext) {
