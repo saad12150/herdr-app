@@ -291,11 +291,11 @@ export default class Settings extends View {
       .rounded(10)
       .p(2)
       .cursor_pointer()
-      .bg(on ? t.accent : t.hover)
+      .bg(on ? t.solid : t.hover)
       .flex()
       .when(on, (el) => el.justify_end())
       .on_click(onClick)
-      .child(div().w(16).h(16).rounded(8).bg(on ? t.accent_foreground : t.muted));
+      .child(div().w(16).h(16).rounded(8).bg(on ? t.solid_foreground : t.muted));
   }
 
   // Look -----------------------------------------------------------------
@@ -333,7 +333,7 @@ export default class Settings extends View {
 
   pickerTile(t, selected) {
     return v_flex().gap(4).p(3).rounded(8).border_2()
-      .border_color(selected ? t.accent : "#00000000")
+      .border_color(selected ? (t.selected_solid ?? t.solid) : "#00000000")
       .cursor_pointer()
       .hover((s) => s.bg(t.hover));
   }
@@ -376,7 +376,7 @@ export default class Settings extends View {
       .child(v_flex().flex_grow(1).flex_basis(125).min_w(0).gap(5)
         .child(h_flex().items_center().flex_wrap().gap(8)
           .child(div().text_size(15).font_semibold().text_color(t.foreground).child(title))
-          .child(div().px(7).py(2).rounded(6).bg(t.hover).text_size(11).font_medium().text_color(t.accent).child("In use")))
+          .child(div().px(7).py(2).rounded(6).bg(t.hover).text_size(11).font_medium().text_color(t.link ?? t.solid).child("In use")))
         .when(!options, (el) => el.child(div().text_size(12).text_color(t.muted).child("This layout has no options."))));
     return v_flex().w_full().gap(26)
       .child(this.group(t, "Layout", options ? [active, options] : [active]))
@@ -624,7 +624,7 @@ export default class Settings extends View {
       .py(6)
       .rounded(7)
       .border_1()
-      .border_color(open ? t.accent : t.border)
+      .border_color(open ? (t.selected_solid ?? t.solid) : t.border)
       .bg(t.raised)
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
@@ -759,7 +759,7 @@ export default class Settings extends View {
         this.row(t, "Appearance", "Light or dark, or as your system is now.", this.appearancePicker(t)),
         this.row(t, "Dark", null, this.themePicker(t, false)),
         this.row(t, "Light", null, this.themePicker(t, true)),
-        this.row(t, "Accent", "Buttons, switches, focus and selection. Pick one, or type a hex color.", this.accentPicker(t, cx)),
+        this.row(t, "Accent", "The glow at the top left and the pattern in the sidebar. Pick one, or type a hex color.", this.accentPicker(t, cx)),
       ], "For the layout you're in: each layout keeps its own light and dark theme. The accent is yours in every theme."))
       .child(this.group(t, "Size and fonts", typography));
   }
@@ -786,7 +786,7 @@ export default class Settings extends View {
         .cursor_pointer()
         .hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => this.change((p) => { p.option_as_alt = value; }, cx))
-        .child(div().text_color(on ? t.accent : t.muted).child(on ? "◉" : "○"))
+        .child(div().text_color(on ? (t.link ?? t.solid) : t.muted).child(on ? "◉" : "○"))
         .child(div().text_size(13.5).text_color(t.foreground).child(label));
     });
     return this.group(t, "Option key", rows, "Use Option for terminal shortcuts or to type accents and special characters.");
@@ -925,7 +925,7 @@ export default class Settings extends View {
       else row.child(v_flex().gap(6)
         .child(div().text_size(12).text_color(t.dim).child("New name (addresses using the old name stop working)"))
         .child(h_flex().gap(6).items_center()
-          .child(Input.new(this.renameInput).flex_1().min_w(0).h(32).px(10).rounded(7).border_1().border_color(this.renameFocused ? t.accent : t.input).bg(t.background).text_size(13).text_color(t.foreground))
+          .child(Input.new(this.renameInput).flex_1().min_w(0).h(32).px(10).rounded(7).border_1().border_color(this.renameFocused ? (t.selected_solid ?? t.solid) : t.input).bg(t.background).text_size(13).text_color(t.foreground))
           .child(cancel).child(this.button(t, `st-m-save-${m.name}`, "Save", (_e, cx) => this.machineAction(m.name, "rename", cx, edit.name)))));
     }
     if (result) row.child(div().text_size(12.5).text_color(result.ok ? t.ansi2 : t.blocked).child(result.message));
@@ -960,7 +960,7 @@ export default class Settings extends View {
       .justify_between()
       .rounded(7)
       .border_1()
-      .border_color(open ? t.accent : t.border)
+      .border_color(open ? (t.selected_solid ?? t.solid) : t.border)
       .bg(t.raised)
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
@@ -1005,7 +1005,7 @@ export default class Settings extends View {
             .hover((s) => s.bg(t.hover))
             .on_click((_e, cx) => this.selectWsl(value, cx))
             .child(div().text_size(13).text_color(on ? t.foreground : t.muted).child(label))
-            .when(on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(12).text_color(t.accent)));
+            .when(on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(12).text_color((t.link ?? t.solid))));
         }),
       );
   }
@@ -1024,8 +1024,8 @@ export default class Settings extends View {
       .py(5)
       .rounded(7)
       .cursor_pointer()
-      .bg(t.accent)
-      .text_color(t.accent_foreground)
+      .bg(t.solid)
+      .text_color(t.solid_foreground)
       .text_size(13)
       .font_semibold()
       .hover((s) => s.opacity(0.9))
@@ -1098,7 +1098,7 @@ export default class Settings extends View {
           cx.notify();
         });
     const primary = (id, label, f) =>
-      div().id(id).px(12).py(5).rounded(7).cursor_pointer().bg(t.accent).text_color(t.accent_foreground).text_size(13).font_semibold().hover((s) => s.opacity(0.9)).on_click(f).child(label);
+      div().id(id).px(12).py(5).rounded(7).cursor_pointer().bg(t.solid).text_color(t.solid_foreground).text_size(13).font_semibold().hover((s) => s.opacity(0.9)).on_click(f).child(label);
     const disabled = "Updates are turned off by HERDR_APP_NO_UPDATE.";
     const ready = !u.off_because && a.updates && a.ready;
     const staged = !ready ? null : u.mode === "auto"
@@ -1257,9 +1257,9 @@ export default class Settings extends View {
               if (s.id === "machines") cx.spawn(async (cx) => { await this.loadMachines(); cx.notify(); });
               cx.notify();
             })
-            .child(svg(I(s.icon)).size(15).text_color(on ? t.accent : t.dim))
+            .child(svg(I(s.icon)).size(15).text_color(on ? (t.link ?? t.solid) : t.dim))
             .child(div().flex_1().text_size(13.5).text_color(on ? t.foreground : t.muted).child(s.title))
-            .when(s.id === "updates" && waiting, (el) => el.child(div().w(7).h(7).rounded(4).bg(t.accent)));
+            .when(s.id === "updates" && waiting, (el) => el.child(div().w(7).h(7).rounded(4).bg(t.solid)));
         }),
       );
     return h_flex()

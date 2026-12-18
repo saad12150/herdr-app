@@ -264,7 +264,7 @@ export default class Welcome extends View {
     return h_flex()
       .gap(12)
       .items_start()
-      .child(div().flex_none().w(32).h(32).rounded(9).bg(t.raised).border_1().border_color(t.border).flex().items_center().justify_center().child(svg(I(icon)).size(16).text_color(t.accent)))
+      .child(div().flex_none().w(32).h(32).rounded(9).bg(t.raised).border_1().border_color(t.border).flex().items_center().justify_center().child(svg(I(icon)).size(16).text_color((t.selected_solid ?? t.solid))))
       .child(v_flex().flex_1().min_w(0).gap(3).child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(title)).child(this.para(t, body)));
   }
 
@@ -380,7 +380,7 @@ export default class Welcome extends View {
               .items_center()
               .cursor_pointer()
               .text_size(13)
-              .text_color(t.accent)
+              .text_color((t.link ?? t.solid))
               .hover((s) => s.bg(t.hover))
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
               .on_click(() => run("mod.open", { name: "machine-add" }))
@@ -400,10 +400,10 @@ export default class Welcome extends View {
       .items_start()
       .rounded(12)
       .border_1()
-      .border_color(on ? t.accent : t.input)
-      .when(on, (el) => el.bg(t.accent + "10"))
+      .border_color(on ? (t.selected_solid ?? t.solid) : t.input)
+      .when(on, (el) => el.bg(t.solid + "10"))
       .cursor_pointer()
-      .hover((s) => s.border_color(on ? t.accent : t.ring))
+      .hover((s) => s.border_color(on ? (t.selected_solid ?? t.solid) : t.ring))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         this.togglePanel(p.id);
@@ -432,10 +432,10 @@ export default class Welcome extends View {
           .h(20)
           .rounded(10)
           .p(2)
-          .bg(on ? t.accent : t.input)
+          .bg(on ? t.solid : t.input)
           .flex()
           .when(on, (el) => el.justify_end())
-          .child(div().w(16).h(16).rounded(8).bg(on ? t.accent_foreground : t.muted)),
+          .child(div().w(16).h(16).rounded(8).bg(on ? t.solid_foreground : t.muted)),
       );
   }
 
@@ -470,8 +470,8 @@ export default class Welcome extends View {
             .p(12)
             .rounded(10)
             .border_1()
-            .border_color(t.accent)
-            .bg(t.accent + "10")
+            .border_color((t.selected_solid ?? t.solid))
+            .bg(t.solid + "10")
             .child(div().flex_none().px(8).py(3).rounded(6).border_1().border_color(t.border).bg(t.raised).text_size(13).font_semibold().text_color(t.foreground).child(pal))
             .child(
               v_flex()
