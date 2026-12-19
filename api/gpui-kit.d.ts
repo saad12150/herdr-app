@@ -21595,9 +21595,11 @@ declare module "gpui-base" {
     /**
      * HERDR: scrolls `range` (UTF-16 offsets) on screen without moving the
      * selection. A range already on screen stays put; one that has to scroll
-     * comes to the middle. Does nothing before the editor is first drawn.
+     * comes to the middle. `align: "top"` makes its first line the first one
+     * shown, also when it is on screen. Does nothing before the editor is first
+     * drawn.
      */
-    reveal_range(range: InputRange): void;
+    reveal_range(range: InputRange, options?: { align?: "center" | "top" }): void;
     on(event: "change" | "submit" | "focus" | "blur" | "paste_other", handler: (event: InputEvent, cx: Context) => void): boolean;
     /** Changes the indent once the file's style is known. `hard_tabs` defaults to false. */
     set_tab_size(tab_size: number, hard_tabs?: boolean): void;

@@ -342,6 +342,15 @@ pub(crate) fn invoke_editor(
             entity.update(cx, |state, cx| state.reveal_range(range, cx));
             Ok(Data::Null)
         }
+        ("reveal_range", [value, align]) => {
+            let range = range(&entity.read(cx).value(), value)?;
+            match string(align)? {
+                "top" => entity.update(cx, |state, cx| state.reveal_range_at_top(range, cx)),
+                "center" => entity.update(cx, |state, cx| state.reveal_range(range, cx)),
+                other => bail!("reveal_range: align is \"center\" or \"top\", not `{other}`"),
+            }
+            Ok(Data::Null)
+        }
         _ => bail!("invalid arguments for editor state operation `{name}`"),
     }
 }

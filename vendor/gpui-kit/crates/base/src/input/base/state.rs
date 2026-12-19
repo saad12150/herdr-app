@@ -59,6 +59,9 @@ pub(crate) enum ScrollPadding {
     /// HERDR: a row that is already on screen stays put; one that has to
     /// scroll into view is centred, as an editor's find does.
     Center,
+    /// HERDR: the row becomes the first one shown, also when it is already on
+    /// screen. Near the end of the text it stops where the scrolling does.
+    Top,
 }
 
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
@@ -3374,6 +3377,10 @@ impl<M: InputModeKind> InputBaseState<M> {
             let viewport_height_f64 = f64::from(f32::from(bounds.size.height));
             target_y_f64 =
                 ((viewport_height_f64 - line_height_f64) / 2.0 - row_offset_y_f64).min(0.0);
+        }
+        // HERDR: the row at the top edge.
+        if matches!(padding, ScrollPadding::Top) {
+            target_y_f64 = -row_offset_y_f64;
         }
 
         // Avoid necessary scroll, when it was already in the correct position.
@@ -8369,6 +8376,40 @@ mod tests {
                 "row 100 at {row_y:?}, middle {middle:?}"
             );
         });
+    }
+
+    #[gpui::test]
+    fn test_reveal_range_at_top_moves_the_row_to_the_top_edge(cx: &mut TestAppContext) {
+        let input_view = InputView::new(cx);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        let text = (0..160)
+            .map(|row| format!("line {row}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value(text.clone(), window, cx);
+                state.set_selected_range(0..0, cx);
+            });
+        });
+        cx.run_until_parked();
+        // Below the view, then on screen already, then above it.
+        for row in [100, 102, 20] {
+            let start = text.match_indices("line ").nth(row).unwrap().0;
+            cx.update(|_, cx| {
+                input.update(cx, |state, cx| {
+                    state.set_selected_range(start..start, cx);
+                    state.reveal_range_at_top(start..start, cx);
+                });
+            });
+            cx.run_until_parked();
+            input.read_with(&cx, |state, _| {
+                let line_height = state.last_layout.as_ref().unwrap().line_height;
+                let row_y = line_height * row as f32 + state.scroll_handle.offset().y;
+                assert!(row_y.abs() <= px(1.), "row {row} at {row_y:?}");
+            });
+        }
     }
 
     /// A host that wants the search shortcut for its own search UI.

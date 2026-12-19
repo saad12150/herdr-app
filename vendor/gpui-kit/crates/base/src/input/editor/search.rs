@@ -231,6 +231,13 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.scroll_to_with_padding(offset, None, ScrollPadding::Center, cx);
     }
 
+    /// HERDR: like [`Self::reveal_range`], but the range's first row always
+    /// becomes the first one shown, as a jump from an outline does.
+    pub fn reveal_range_at_top(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        let offset = self.text.clip_offset(range.start.min(self.text.len()), sum_tree::Bias::Left);
+        self.scroll_to_with_padding(offset, None, ScrollPadding::Top, cx);
+    }
+
     /// Replace the current match and move on to the next one. Returns whether
     /// there was a match to replace.
     pub fn replace_current_search_match(
